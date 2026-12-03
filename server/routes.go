@@ -771,6 +771,9 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 			ThinkingClose:   thinkingClose,
 			FormatFrames:    formatFrames,
 		}, func(cr llm.CompletionResponse) {
+			if parserErr != nil {
+				return
+			}
 			res := api.GenerateResponse{
 				Model:     req.Model,
 				CreatedAt: time.Now().UTC(),
@@ -1944,6 +1947,7 @@ func GetModelInfo(req api.ShowRequest) (*api.ShowResponse, error) {
 
 	resp := &api.ShowResponse{
 		License:      strings.Join(m.License, "\n"),
+		Licenses:     m.License,
 		System:       m.System,
 		Template:     m.Template.String(),
 		Details:      modelDetails,
@@ -3384,6 +3388,9 @@ func (s *Server) ChatHandler(c *gin.Context) {
 			ThinkingClose:   thinkingClose,
 			FormatFrames:    formatFrames,
 		}, func(r llm.CompletionResponse) {
+			if parserErr != nil {
+				return
+			}
 			res := api.ChatResponse{
 				Model:     req.Model,
 				CreatedAt: time.Now().UTC(),

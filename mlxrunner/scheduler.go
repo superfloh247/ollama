@@ -71,7 +71,14 @@ type batchScheduler struct {
 	drafting          batchDrafting
 	snapshotWorkspace int64
 	snapshotTimer     *time.Timer
-	memory            *discover.MemoryMonitor
+	memory            memoryObserver
+}
+
+// memoryObserver samples host memory for history retention. Tests substitute
+// fixed observations so assertions do not depend on the machine's free memory.
+type memoryObserver interface {
+	Read() (discover.MemoryHeadroom, error)
+	Close()
 }
 
 type draftBatchSize struct {
@@ -133,7 +140,7 @@ func (b *batchDrafting) begin(slots []*batchSlot) *depthController {
 	same := slices.Equal(requests, b.requests)
 	if block && !same {
 		// The batch shape keeps its measured costs. A different group starts
-		// a fresh probe schedule and brings its own per-request acceptance.
+		// a fresh probe schedule; each request's acceptance stays with its slot.
 		c = c.forBlock()
 		b.depths[size] = c
 	}
