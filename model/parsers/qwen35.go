@@ -50,6 +50,9 @@ type Qwen35Parser struct {
 	// prompt already opened thinking. Strip at most one such tag.
 	allowLeadingThinkOpenTag bool
 	trimLeadingThinkingSpace bool
+	// closedThinkPrefill continues every final assistant turn as content: its
+	// renderer closes the think block even when the turn has no content.
+	closedThinkPrefill bool
 }
 
 // StateTransitionTime returns the wall-clock time at which the parser last
@@ -139,7 +142,7 @@ func (p *Qwen35Parser) Init(tools []api.Tool, lastMessage *api.Message, thinkVal
 		thinkingEnabled = true
 	}
 
-	assistantPrefill := lastMessage != nil && lastMessage.Role == "assistant" && lastMessage.Content != ""
+	assistantPrefill := lastMessage != nil && lastMessage.Role == "assistant" && (lastMessage.Content != "" || p.closedThinkPrefill)
 	if thinkingEnabled && !assistantPrefill {
 		p.state = qwen35ParserStateCollectingThinking
 		p.allowLeadingThinkOpenTag = true
