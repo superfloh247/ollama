@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/types/model"
@@ -71,6 +72,19 @@ type inkling2Parser struct {
 	callIndex        int
 	suppressThinking bool
 	structured       bool
+	// stateTransition holds the wall-clock time of the last parser state
+	// transition. The zero value means no transition has happened yet.
+	stateTransition time.Time
+	// thinkingTokens counts the bytes of reasoning content attributed to the
+	// thinking phase. It is used as the token-count proxy for [StateProvider].
+	thinkingTokens int
+	// toolCallTokens counts the bytes of tool-call content attributed to the
+	// tool-calling phase. It is used as the token-count proxy for
+	// [StateProvider].
+	toolCallTokens int
+	// answerTokens counts the bytes of answer content attributed to the answer
+	// phase. It is used as the token-count proxy for [StateProvider].
+	answerTokens int
 }
 
 func init() {
@@ -82,6 +96,49 @@ func (p *inkling2Parser) Init(tools []api.Tool, _ *api.Message, think *api.Think
 	p.suppressThinking = think != nil && (think.Value == false || think.Value == "none")
 	return tools
 }
+
+// StateTransitionTime returns the wall-clock time at which the parser last
+// transitioned to a different state, or the zero time if no transition has
+// happened yet.
+func (p *inkling2Parser) StateTransitionTime() time.Time {
+	return p.stateTransition
+}
+
+// StateName returns the normalized name of the parser's current frame:
+// "thinking" inside a reasoning frame, "toolCalling" inside a tool frame and
+// "answer" otherwise.
+func (p *inkling2Parser) StateName() string {
+	switch p.mode {
+	case inklingThought:
+		return phaseThinking
+	case inklingTool, inklingToolText, inklingToolError:
+		return phaseToolCalling
+	default:
+		return phaseAnswer
+	}
+}
+
+// setState transitions the parser to next, recording the wall-clock time of
+// the transition. No time is recorded when the state does not change.
+func (p *inkling2Parser) setState(next string) {
+	if p.mode == next {
+		return
+	}
+	p.mode = next
+	p.stateTransition = time.Now()
+}
+
+// ThinkingTokens returns the number of thinking-content bytes attributed to
+// the reasoning phase, used as the token-count proxy for [StateProvider].
+func (p *inkling2Parser) ThinkingTokens() int { return p.thinkingTokens }
+
+// ToolCallTokens returns the number of tool-call-content bytes attributed to
+// the tool-calling phase, used as the token-count proxy for [StateProvider].
+func (p *inkling2Parser) ToolCallTokens() int { return p.toolCallTokens }
+
+// AnswerTokens returns the number of answer-content bytes attributed to the
+// answer phase, used as the token-count proxy for [StateProvider].
+func (p *inkling2Parser) AnswerTokens() int { return p.answerTokens }
 
 func (*inkling2Parser) HasToolSupport() bool     { return true }
 func (*inkling2Parser) HasThinkingSupport() bool { return true }
@@ -138,6 +195,7 @@ func (p *inkling2Parser) Add(s string, done bool) (string, string, []api.ToolCal
 		if p.structured && p.mode == inklingText {
 			// The grammar owns the JSON boundary. Marker spellings inside
 			// string values are part of the visible JSON.
+			p.answerTokens += len(p.buffer)
 			content.WriteString(p.buffer)
 			p.buffer = ""
 			break
@@ -186,6 +244,17 @@ func (p *inkling2Parser) Add(s string, done bool) (string, string, []api.ToolCal
 		}
 		body := p.buffer[:index]
 		p.buffer = p.buffer[index+len(marker):]
+		// Attribute the frame's body bytes to its generation phase so the
+		// token metrics can split the eval duration by phase. The phase follows
+		// [StateName] so the byte proxy matches the per-token phase labels.
+		switch p.mode {
+		case inklingThought:
+			p.thinkingTokens += len(body)
+		case inklingTool, inklingToolText, inklingToolError:
+			p.toolCallTokens += len(body)
+		default:
+			p.answerTokens += len(body)
+		}
 		switch p.mode {
 		case inklingModel:
 			p.name = body
@@ -220,14 +289,14 @@ func (p *inkling2Parser) Add(s string, done bool) (string, string, []api.ToolCal
 		}
 		if marker == "" {
 			if atBoundary && body != "" {
-				p.mode = inklingUnframed
+				p.setState(inklingUnframed)
 			}
 			break
 		}
 		if marker != inklingTool {
 			p.name = ""
 		}
-		p.mode = marker
+		p.setState(marker)
 	}
 	return content.String(), thinking.String(), calls, nil
 }

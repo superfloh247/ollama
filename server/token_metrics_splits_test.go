@@ -279,3 +279,70 @@ func TestSplitDurations(t *testing.T) {
 		}
 	})
 }
+
+func TestAddParserTokensInkling2CompletesPhaseAccounting(t *testing.T) {
+	// Regression: the inkling2 parser previously did not expose StateName, so
+	// addParserTokens attributed every token to an unknown phase and left the
+	// accounting incomplete, which made logTokenMetricsWithCounts skip the
+	// metrics. Feeding the framed stream per-token must now yield complete
+	// accounting whose phase counts match the generated frames.
+	parser := parsers.ParserForName("inkling2")
+	parser.Init(nil, nil, &api.ThinkValue{Value: true})
+	response := "<|message_model|>" +
+		"<|content_thinking|>check the source" + "<|end_message|>" +
+		"<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{\"id\":17}}" + "<|end_message|>" +
+		"<|message_model|><|content_text|>The answer is 17." + "<|end_message|><|content_model_end_sampling|>"
+	tokens := []llm.Logprob{
+		{TokenLogprob: llm.TokenLogprob{Token: "<|message_model|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|content_thinking|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "check"}},
+		{TokenLogprob: llm.TokenLogprob{Token: " the source"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|end_message|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|message_model|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "lookup"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|content_invoke_tool_json|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "{\"name\":\"lookup\",\"args\":{\"id\":17}}"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|end_message|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|message_model|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|content_text|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "The answer is 17."}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|end_message|>"}},
+		{TokenLogprob: llm.TokenLogprob{Token: "<|content_model_end_sampling|>"}},
+	}
+	counts := newGeneratedTokenCounts(true)
+	clock := &PhaseClock{}
+
+	content, thinking, calls, err := addParserTokens(parser, response, true, tokens, counts, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content != "The answer is 17." || thinking != "check the source" || len(calls) != 1 || calls[0].Function.Name != "lookup" {
+		t.Fatalf("parsed content/thinking/calls = %q/%q/%+v", content, thinking, calls)
+	}
+	if !counts.complete {
+		t.Fatalf("counts = %+v, want complete per-token phase accounting", counts)
+	}
+	if counts.total != len(tokens) {
+		t.Errorf("counts.total = %d, want %d", counts.total, len(tokens))
+	}
+	// Per-token phases follow tokenPhase(before, after) over the parser's
+	// StateName: the "lookup" tool-name header is emitted while the parser is
+	// still in the model-header frame (answer), and the tool frame's closing
+	// marker belongs to tool-calling because the phase before it was
+	// tool-calling. That yields 4 reasoning tokens (frame open, two words,
+	// frame close), 3 tool-calling tokens (frame open, JSON, frame close) and
+	// 8 answer tokens (three model headers, text frame open, the answer, its
+	// frame close, and the end-sampling marker).
+	if counts.reasoning != 4 {
+		t.Errorf("counts.reasoning = %d, want 4", counts.reasoning)
+	}
+	if counts.toolCalls != 3 {
+		t.Errorf("counts.toolCalls = %d, want 3", counts.toolCalls)
+	}
+	if counts.answer != 8 {
+		t.Errorf("counts.answer = %d, want 8", counts.answer)
+	}
+	if counts.reasoning+counts.toolCalls+counts.answer != counts.total {
+		t.Errorf("phase sum = %d, want total %d", counts.reasoning+counts.toolCalls+counts.answer, counts.total)
+	}
+}

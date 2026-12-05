@@ -216,6 +216,45 @@ func TestInkling2ToolTextAndErrorFrames(t *testing.T) {
 	}
 }
 
+func TestInkling2ParserPhaseAccounting(t *testing.T) {
+	// The token metrics rely on the parser exposing the generation phase per
+	// token ([StateName]) and per-phase byte counts ([StateProvider]). A
+	// missing StateName used to mark per-token phase accounting incomplete and
+	// skip the metrics entirely.
+	toolJSON := `{"name":"lookup","args":{"id":17}}`
+	response := inklingModel + inklingThought + "check the source" + inklingEnd +
+		inklingModel + "lookup" + inklingTool + toolJSON + inklingEnd +
+		inklingModel + inklingText + "The answer is 17." + inklingEnd + inklingEndSample
+	p := &inkling2Parser{}
+	p.Init(nil, nil, &api.ThinkValue{Value: true})
+	if got := p.StateName(); got != phaseAnswer {
+		t.Fatalf("initial StateName = %q, want %q", got, phaseAnswer)
+	}
+	_, thinking, calls, err := p.Add(response, true)
+	if err != nil || thinking != "check the source" || len(calls) != 1 || calls[0].Function.Name != "lookup" {
+		t.Fatalf("Add = (thinking %q, calls %v), error %v", thinking, calls, err)
+	}
+	if got := p.StateName(); got != phaseAnswer {
+		t.Fatalf("final StateName = %q, want %q", got, phaseAnswer)
+	}
+	if p.StateTransitionTime().IsZero() {
+		t.Fatal("expected a state transition time after parsing frames")
+	}
+	// Each generated frame contributes to exactly one phase byte count. The
+	// "lookup" tool header is emitted while the parser is in the model-header
+	// frame, so it is attributed to the answer phase, matching StateName.
+	if p.ThinkingTokens() != len("check the source") {
+		t.Errorf("ThinkingTokens = %d, want %d", p.ThinkingTokens(), len("check the source"))
+	}
+	if p.ToolCallTokens() != len(toolJSON) {
+		t.Errorf("ToolCallTokens = %d, want %d", p.ToolCallTokens(), len(toolJSON))
+	}
+	wantAnswer := len("lookup") + len("The answer is 17.")
+	if p.AnswerTokens() != wantAnswer {
+		t.Errorf("AnswerTokens = %d, want %d", p.AnswerTokens(), wantAnswer)
+	}
+}
+
 func FuzzInkling2Parser(f *testing.F) {
 	f.Add(inklingModel+inklingThought+"checking"+inklingEnd+inklingModel+inklingText+"Tokyo"+inklingEnd, uint16(7), false)
 	f.Add(inklingModel+"lookup"+inklingTool+`{"name":"lookup","args":{"x":"<|end_message|>"}}`+inklingEnd, uint16(23), false)
